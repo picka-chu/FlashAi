@@ -582,8 +582,8 @@ INSERT INTO public.faqs (question, answer, category)
 SELECT * FROM (
   VALUES
     ('What is Flash AI?', 'Flash AI is a powerful Telegram Mini App that uses advanced artificial intelligence to analyze football matches and provide high-accuracy betting predictions and insights.', 'general'),
-    ('How do I get more credits?', 'You can get more credits by upgrading to a Monthly Basic or Monthly Pro plan, or by completing tasks in the Referral and Earn section.', 'general'),
-    ('What are the differences between the plans?', 'Free gives 3 daily credits. Monthly Basic gives 10 daily credits and 2 bet-slip analyses per day. Monthly Pro gives 16 daily credits, 6 bet-slip analyses per day, and unlimited AI chat.', 'subscription'),
+    ('How do I get more credits?', 'Buy a Match Day Pass, 7-Day Pass, 30-Day Basic, or 30-Day Pro, or top up with a standalone credit pack (20/50/100/250 credits). You can also earn bonus credits through the referral program. Nothing renews automatically.', 'general'),
+    ('What are the differences between the plans?', 'Free includes 5 credits per day for the first 7 days (2 picks per analysis); after that only purchased credits remain. Match Day Pass gives 1 credit valid for 1 day. 7-Day Pass gives 6 credits valid for 7 days. 30-Day Basic gives 16 credits valid for 30 days. 30-Day Pro gives 31 credits valid for 30 days with live analysis and up to 6 bet-slip images. Standalone credit packs (20/50/100/250 credits) never expire. All passes are fixed-price in local currency and expire at the end of the period.', 'subscription'),
     ('How does the Referral system work?', 'Share your unique referral link. When friends join, you receive bonus credits.', 'referral'),
     ('How accurate are the predictions?', 'Our AI analyzes thousands of data points. While no prediction is 100% guaranteed, our models aim for high accuracy.', 'technical')
 ) AS seed(question, answer, category)
