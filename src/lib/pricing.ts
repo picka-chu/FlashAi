@@ -136,7 +136,7 @@ export function formatMoney(priceMinor: number, currency: string): string {
 }
 
 export function periodLabel(offer: Pick<PlanOfferDto, "interval" | "durationDays">): string {
-  if (offer.interval === "free") return "forever";
+  if (offer.interval === "free") return "7-day trial";
   if (offer.interval === "credit_pack") return "No expiry";
   if (offer.durationDays === 1) return "1 day";
   if (!offer.durationDays) return offer.interval === "month" ? "30 days" : offer.interval === "week" ? "7 days" : "one pass";

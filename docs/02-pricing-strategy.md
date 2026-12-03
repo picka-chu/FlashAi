@@ -10,7 +10,7 @@ Flash AI sells time-limited access passes, not recurring subscriptions. Chapa, T
 - **Paid passes are finite pools.** Credits can be used at any time during the pass validity window; there is no daily refill and no daily cap.
 - **Pass credits expire with the pass.** A new pass purchase adds its credit allocation and extends the validity window.
 - **Credit packs are separate top-ups.** They do not extend a pass and do not expire. They are consumed after pass credits and remain available after a pass expires.
-- **Free trial:** 3 credits per day for the first 7 days. After that, only purchased credits remain available.
+- **Free trial:** 5 credits per day for the first 7 days. After that, only purchased credits remain available.
 - Never say “unlimited”, “guaranteed”, “win rate guaranteed”, or “auto-renewing”. Do not imply a prediction guarantees a betting outcome.
 
 ## 2. Fixed local prices

@@ -4,7 +4,7 @@ This document records the original daily-refill implementation. Its old statemen
 
 ## Current source of truth
 
-- Free trial: 3 credits per day for the first 7 days.
+- Free trial: 5 credits per day for the first 7 days.
 - Paid passes: finite credit pools; no daily refill.
 - Pass credits expire when the pass expires.
 - Separately purchased credit-pack credits do not expire and remain usable after pass expiry.

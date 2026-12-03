@@ -31,7 +31,7 @@ interface PlanConfig {
 }
 
 const PLAN_CONFIG: Record<string, PlanConfig> = {
-  free: { dailyCredits: 3, name: "Free Trial (7 days)" },
+  free: { dailyCredits: 5, name: "Free Trial (7 days)" },
   // Paid passes are credit pools and must not be replenished each day.
   day_pass: { dailyCredits: 0, name: "Match Day Pass" },
   weekly: { dailyCredits: 0, name: "7-Day Pass" },

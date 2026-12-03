@@ -2,7 +2,7 @@
 
 ## Entitlement model
 
-- Free accounts receive up to **3 trial credits per day for the first 7 days** after signup.
+- Free accounts receive up to **5 trial credits per day for the first 7 days** after signup.
 - Paid passes are **finite credit pools**. They do not refill daily.
 - Match analysis costs **1 credit**. Bet-slip image analysis costs **3 credits**.
 - A paid pass has a fixed validity window: 1, 7 or 30 days depending on the product.

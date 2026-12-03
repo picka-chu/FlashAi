@@ -14,7 +14,12 @@
 |--------|-------|--------|
 | Requests per minute (RPM) | 15 | Gemini free tier |
 | Tokens per minute (TPM) | 1,000,000 | Gemini free tier |
-| Requests per day (RPD) | 1,500 | Gemini free tier |
+| Requests per day (RPD) | 1,500 | Gemini free tier (verify per model in AI Studio) |
+
+> **Verify before launch:** RPD differs by model. `gemini-2.5-flash` may allow
+> as few as 250 RPD per free key, while Flash-Lite allows more. Check the AI
+> Studio quota page for each of the 6 keys; if the real total is 1,500 RPD
+> instead of 9,000, cut the caps in this document by ~6x.
 
 ### With 6 API Keys (aggregated)
 | Metric | Limit |
@@ -33,23 +38,28 @@
 - **Peak minute capacity:** 90 RPM / 60 = ~1.5 analyses/second sustained
 
 ### Free Tier User Model
-- Free users get **3 credits/day** (1 credit = 1 analysis)
-- Not all users will use all 3 credits every day
-- Assumption: 40% of active users use all 3 credits daily
+- Free users get **5 credits/day for the first 7 days** (1 credit = 1 analysis)
+- "Active users" below means **daily active users (DAU)** — roughly 45% of registered users
+- Realistic average spend: **~2.0 credits/DAU/day**; worst case is all 5
 
-| Active Users | Daily Analyses Needed | Viable? |
-|--------------|----------------------|---------|
-| 500 | ~600 | ✅ Comfortable |
-| 1,000 | ~1,200 | ✅ Comfortable |
-| 2,000 | ~2,400 | ✅ Comfortable |
-| 3,000 | ~3,600 | ✅ Comfortable |
-| 5,000 | ~6,000 | ⚠️ Near limit |
-| 7,000+ | ~8,400+ | ❌ Exceeds capacity |
+| DAU | Analyses at 2.0 avg | Analyses if all 5 spent | Viable? |
+|-----|--------------------|-------------------------|---------|
+| 500 | 1,000 | 2,500 | ✅ Comfortable |
+| 1,000 | 2,000 | 5,000 | ✅ Comfortable |
+| 1,500 | 3,000 | 7,500 | ⚠️ Worst case exceeds safe limit |
+| 2,000 | 4,000 | 10,000 | ⚠️ Avg fine, max-out fails |
+| 3,000 | 6,000 | 15,000 | ❌ Exceeds capacity |
 
-### Recommended Beta Cap
-- **Soft cap:** 2,000 registered free users
-- **Hard cap:** 3,000 registered free users (stop signups beyond this)
+**Key number:** 7,000 ÷ 5 = **1,400 DAU if every user maxes out**. Capacity is
+therefore ~2,800–3,500 DAU at realistic spend, which maps to ~6,000–8,000
+registered users *only if* the 9,000 RPD pool is real.
+
+### Recommended Beta Cap (5 credits/day)
+- **Soft cap:** 2,000 registered free users (~900 DAU → ~1,800 analyses/day)
+- **Hard cap:** 2,500 registered free users (~1,125 DAU → ~5,625 analyses/day if maxed)
 - **Expected concurrent:** 50–150 users online at peak
+- **Launch-day guard:** stagger signups to **≤1,000/day**. The first-day burst,
+  not the daily total, is what exhausts keys and the concurrency queue.
 
 ---
 
@@ -66,8 +76,8 @@ Each of the 6 keys is treated as an independent circuit:
 | Limit | Value | Scope |
 |-------|-------|-------|
 | Analyses per user per minute | 5 | Per authenticated user |
-| Analyses per user per day | 3 | Enforced by credit system |
-| Global concurrent analyses | 10 | Server-wide semaphore |
+| Analyses per user per day | 5 | Enforced by credit system |
+| Global concurrent analyses | 14 | Server-wide semaphore |
 | API requests per user per minute | 60 | Global rate limiter |
 
 ### 2.3 Health & Monitoring

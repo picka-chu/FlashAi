@@ -438,8 +438,8 @@ async function createWhopCheckout(
   return { checkoutUrl };
 }
 
-const signupCreditsRaw = Number(process.env.SIGNUP_CREDITS ?? 3);
-const signupCredits = Number.isFinite(signupCreditsRaw) && signupCreditsRaw >= 0 ? Math.floor(signupCreditsRaw) : 3;
+const signupCreditsRaw = Number(process.env.SIGNUP_CREDITS ?? 5);
+const signupCredits = Number.isFinite(signupCreditsRaw) && signupCreditsRaw >= 0 ? Math.floor(signupCreditsRaw) : 5;
 const referralRewardRaw = Number(process.env.REFERRAL_REWARD_CREDITS ?? 2);
 const referralRewardCredits = Number.isFinite(referralRewardRaw) && referralRewardRaw >= 0 ? Math.floor(referralRewardRaw) : 2;
 const DEFAULT_APP_URL = process.env.DEFAULT_APP_URL || "http://localhost:3000";
@@ -1220,7 +1220,7 @@ async function startServer() {
   // Per-user per-minute analysis cap (beta: 5 analyses/minute per user)
   const BETA_ANALYSIS_PER_MIN = Number(process.env.BETA_ANALYSIS_PER_MIN || 5);
   // Global concurrent analysis semaphore (protects 6 Gemini keys from overload)
-  const BETA_MAX_CONCURRENT_ANALYSES = Number(process.env.BETA_MAX_CONCURRENT_ANALYSES || 10);
+  const BETA_MAX_CONCURRENT_ANALYSES = Number(process.env.BETA_MAX_CONCURRENT_ANALYSES || 14);
   let concurrentAnalysisCount = 0;
   const analysisQueue: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
 
@@ -1983,7 +1983,7 @@ function isPrivateTelegramInvite(taskUrl: string): boolean {
   // --- PLAN LIMITS CONFIG ---
   // Paid access is a fixed credit pool; only the free trial refreshes daily.
   const PLAN_CONFIG: Record<string, { dailyCredits: number; name: string }> = {
-    free: { dailyCredits: 3, name: "Free trial" },
+    free: { dailyCredits: 5, name: "Free trial" },
     // Paid passes are finite pools; no daily replenishment is granted.
     day_pass: { dailyCredits: 0, name: "Match Day Pass" },
     weekly: { dailyCredits: 0, name: "7-Day Pass" },
@@ -3244,7 +3244,7 @@ function isPrivateTelegramInvite(taskUrl: string): boolean {
         // Check if referral was already rewarded (prevent race condition/duplicate reward)
         const referralAlreadyRewarded = existingUser?.referral_rewarded === true;
 
-        // Define signup credits for new users (default: 3, configurable via SIGNUP_CREDITS)
+        // Define signup credits for new users (default: 5, configurable via SIGNUP_CREDITS)
         const signupCreditsToApply = isNewRegistration
           ? signupCredits
           : (existingUser?.credits || 0);

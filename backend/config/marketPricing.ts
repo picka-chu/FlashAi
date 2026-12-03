@@ -583,11 +583,11 @@ export const FREE_OFFER: PlanOffer = {
   currency: "USD",
   interval: "free",
   durationDays: 0,
-  credits: 3,
-  dailyCap: 3,
+  credits: 5,
+  dailyCap: 5,
   maxBetSlipImages: 1,
-  picksUnlocked: 1,
-  features: ["3 credits per day", "1 free pick", "History and live scores"],
+  picksUnlocked: 2,
+  features: ["5 credits per day for 7 days", "2 picks per analysis", "History and live scores"],
   recurring: false,
 };
 
@@ -709,7 +709,7 @@ export function buildPricingPayload(country: string | null | undefined) {
     paymentMethods: getPaymentMethods(code),
     minorUnit: 2,
     localizedCopy: {
-      free: "3 credits per day for the first 7 days; purchased credits remain available",
+      free: "5 credits per day for the first 7 days; purchased credits remain available",
       popular: "Most popular",
       bestValue: "Best value",
       changePlan: "Switch plan",

@@ -20,7 +20,7 @@ export const INITIAL_FAQS: FAQ[] = [
   },
   {
     question: 'What are the differences between the plans?',
-    answer: 'Free gives 3 credits per day forever. Day Pass gives 10 credits for 1 day. 7-Day Pass gives 50 credits for 7 days. 30-Day Basic gives 150 credits for 30 days. 30-Day Pro gives 300 credits for 30 days with live analysis and up to 6 bet-slip images. All passes are fixed-price in your local currency and expire at the end of the period. You can also buy standalone credit packs (20/50/100/250 credits) to top up anytime.',
+    answer: 'Free includes 5 credits per day for your first 7 days (2 picks per analysis); after that only purchased credits remain. Day Pass gives 1 credit valid for 1 day. 7-Day Pass gives 6 credits valid for 7 days. 30-Day Basic gives 16 credits valid for 30 days. 30-Day Pro gives 31 credits with live analysis and up to 6 bet-slip images. All passes are fixed-price in your local currency and expire at the end of the period. You can also buy standalone credit packs (20/50/100/250 credits) that do not expire.',
     category: 'subscription',
   },
   {
