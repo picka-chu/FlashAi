@@ -81,8 +81,17 @@ Each of the 6 keys is treated as an independent circuit:
 | API requests per user per minute | 60 | Global rate limiter |
 
 ### 2.3 Health & Monitoring
-- `GET /api/health` — returns `{ status, gemini: { keys, available, failed } }`
+- `GET /api/health` — returns `{ status, gemini: { keys, available, disabled, exhausted } }`
 - `GET /api/admin/ai/status` — detailed per-key diagnostics (admin only)
+- `POST /api/admin/ai/keys/test` — probes every key and reports the env var
+  (`GEMINI_API_KEY_N`) plus the exact error
+- Local check: `npm run check:gemini`
+
+> **403 "free tier is not available for this project"** is a Google
+> project/region restriction, not a transient error. Retrying the same key will
+> never work. The backend now disables that key automatically and rotates to the
+> remaining keys. Replace the affected key (or enable billing on its project)
+> before launch.
 
 ---
 

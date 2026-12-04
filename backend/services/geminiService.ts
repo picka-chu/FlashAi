@@ -19,12 +19,11 @@ import {
   createGeminiClient 
 } from "./apiCacheService";
 
-const PREDICTION_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
-  "gemini-1.5-pro",
-  "gemini-1.5-flash",
-];
+const PREDICTION_MODELS = (process.env.GEMINI_PREDICTION_MODELS ||
+  "gemini-2.5-flash,gemini-2.5-flash-lite,gemini-2.0-flash,gemini-2.0-flash-lite")
+  .split(",")
+  .map((model) => model.trim())
+  .filter(Boolean);
 
 function parseJsonFromText(text: string) {
   const extractBalancedJson = (input: string): string | null => {
@@ -178,6 +177,7 @@ export async function analyzeMatchWithSearch(matchString: string, structuredCont
   const cacheKey = predictionCache.generateKey('match_analysis_v3', { matchString, structuredContext: structuredContext || null });
   
   return executeWithRetry(async (apiKey, keyIndex) => {
+    let lastModelError: any = null;
     for (const model of PREDICTION_MODELS) {
       try {
         const ai = new GoogleGenAI({ apiKey });
@@ -247,6 +247,8 @@ Return ONLY valid JSON (no markdown, no prose, no comments). Use exactly this sh
 }
 
 Hard JSON rules:
+- The response MUST be one JSON object whose top-level keys are "safePicks" and "valuePicks".
+  Never return a bare pick object (market/confidence at the top level) or a bare array.
 - Write exactly 2 objects in safePicks and exactly 2 in valuePicks.
 - Numbers are plain JSON numbers: 80, not "80" and not "80%".
 - odds is a decimal number or null; edge is a number or null; dataQuality is one of STRONG, MODERATE, LIMITED.
@@ -283,14 +285,37 @@ Hard JSON rules:
             .map((pick) => toPredictionOutcome(pick, type));
         };
 
+        const looksLikePick = (value: any): boolean =>
+          Boolean(
+            value &&
+              typeof value === "object" &&
+              !Array.isArray(value) &&
+              (value.market || value.selection || value.pick),
+          );
+
+        const inferPickType = (raw: any): PredictionOutcome["type"] => {
+          const edge = normalizeEdge(raw?.edge ?? raw?.value);
+          return edge !== null && edge > 0 ? "value" : "safe";
+        };
+
         let predictions: PredictionResult["predictions"] = [
           ...toOutcomes(parsed.safePicks, "safe"),
           ...toOutcomes(parsed.valuePicks, "value"),
         ];
 
-        // Backwards-compatible fallback if a model returns the legacy shape.
+        // Tolerate models that ignore the wrapper and return a bare pick, a
+        // bare array, or the legacy { predictions: [...] } shape.
+        if (!predictions.length && Array.isArray(parsed)) {
+          predictions = toOutcomes(parsed, "safe");
+        }
         if (!predictions.length && Array.isArray(parsed.predictions)) {
-          predictions = toOutcomes(parsed.predictions, undefined);
+          predictions = toOutcomes(parsed.predictions, "safe");
+        }
+        if (!predictions.length && looksLikePick(parsed)) {
+          predictions = toOutcomes(parsed, inferPickType(parsed));
+        }
+        if (!predictions.length && looksLikePick(parsed.prediction)) {
+          predictions = toOutcomes(parsed.prediction, inferPickType(parsed.prediction));
         }
 
         const seenMarkets = new Set<string>();
@@ -318,10 +343,16 @@ Hard JSON rules:
           }
         };
       } catch (error: any) {
+        lastModelError = error;
         if (!isRetryableGeminiError(error)) throw error;
+        console.warn(
+          `[geminiService] Model ${model} failed for "${matchString}":`,
+          error?.message ?? error,
+        );
       }
     }
-    throw new Error("All models failed");
+    // Preserve the real failure instead of masking it as "All models failed".
+    throw lastModelError ?? new Error("All models failed");
   }, {
     cache: predictionCache,
     cacheKey,

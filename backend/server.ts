@@ -145,7 +145,7 @@ const PLAN_DURATION_DAYS: Record<string, number> = {
 const MAX_MATCH_STRING_LENGTH = 200;
 
 const isGeminiConfigError = (message: string) =>
-  /no gemini api keys|api key not valid|api_key_invalid|api key not set|api key is missing|invalid api key/i.test(
+  /no gemini api keys|no usable gemini api keys|all configured keys are disabled|api key not valid|api_key_invalid|api key not set|api key is missing|invalid api key|free tier is not available/i.test(
     String(message || ""),
   );
 const MAX_SUPPORT_HISTORY = 10;
@@ -1635,6 +1635,7 @@ function isPrivateTelegramInvite(taskUrl: string): boolean {
         configured: gemini.configured,
         totalKeys: gemini.totalKeys,
         availableKeys: gemini.availableKeys,
+        disabledKeys: gemini.disabledKeys,
         exhausted: gemini.exhausted,
       },
       concurrency: {
@@ -4978,6 +4979,21 @@ function isPrivateTelegramInvite(taskUrl: string): boolean {
     return c.json({
       gemini: readGeminiStatus(),
       channelAgent: channelAgent?.getStatus() || null,
+    });
+  });
+
+  /**
+   * Probe every configured Gemini key with a tiny request. Reports the env var
+   * each key came from, so operators can see exactly which key is failing.
+   */
+  app.post("/api/admin/ai/keys/test", adminOnly, async (c) => {
+    const { probeGeminiKeys } = await import("./services/apiCacheService.js");
+    const results = await probeGeminiKeys();
+    return c.json({
+      checkedAt: new Date().toISOString(),
+      ok: results.filter((result) => result.ok).length,
+      failed: results.filter((result) => !result.ok).length,
+      results,
     });
   });
 

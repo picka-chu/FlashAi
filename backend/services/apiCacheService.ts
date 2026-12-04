@@ -162,23 +162,61 @@ const cleanGeminiKey = (value: unknown) =>
     .replace(/^["']|["']$/g, '')
     .replace(/\s+/g, '');
 
-const readGeminiApiKeys = (): string[] => {
-  const keys: string[] = [];
+interface DiscoveredKey {
+  key: string;
+  /** Env var (and list position) the key came from, for operator diagnostics. */
+  source: string;
+}
+
+const readGeminiApiKeys = (): DiscoveredKey[] => {
+  const discovered: DiscoveredKey[] = [];
+  const seen = new Set<string>();
+
   for (const name of GEMINI_KEY_ENV_NAMES) {
     const raw = process.env[name];
     if (!raw) continue;
-    for (const part of String(raw).split(/[\n,;]+/)) {
-      const key = cleanGeminiKey(part);
-      if (key.length >= 20 && !/^(your|replace|paste|enter)/i.test(key)) keys.push(key);
-    }
+
+    const parts = String(raw)
+      .split(/[\n,;]+/)
+      .map(cleanGeminiKey)
+      .filter(Boolean);
+
+    parts.forEach((key, partIndex) => {
+      if (key.length < 20 || /^(your|replace|paste|enter)/i.test(key)) return;
+      if (seen.has(key)) return;
+      seen.add(key);
+      discovered.push({
+        key,
+        source: parts.length > 1 ? `${name}[${partIndex + 1}]` : name,
+      });
+    });
   }
-  return [...new Set(keys)];
+
+  return discovered;
 };
 
-type KeyHealth = 'healthy' | 'degraded' | 'circuit_open';
+const toKeyRecords = (discovered: DiscoveredKey[]): KeyRecord[] =>
+  discovered.map(({ key, source }, index) => ({
+    key,
+    source,
+    index,
+    health: 'healthy',
+    circuitOpenUntil: 0,
+    failureCount: 0,
+    requestCount: 0,
+    windowStart: Date.now(),
+    lastFailureAt: null,
+    lastSuccessAt: null,
+    disabledReason: null,
+    lastErrorCode: null,
+    lastErrorMessage: null,
+  }));
+
+type KeyHealth = 'healthy' | 'degraded' | 'disabled';
 
 interface KeyRecord {
   key: string;
+  source: string;             // env var the key was read from
   index: number;
   health: KeyHealth;
   circuitOpenUntil: number;   // timestamp when circuit closes
@@ -187,6 +225,9 @@ interface KeyRecord {
   windowStart: number;        // window start timestamp
   lastFailureAt: number | null;
   lastSuccessAt: number | null;
+  disabledReason: string | null;
+  lastErrorCode: number | null;
+  lastErrorMessage: string | null;
 }
 
 /**
@@ -203,27 +244,16 @@ class ApiKeyManager {
   private readonly CIRCUIT_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes
   private readonly WINDOW_RESET_MS = 60 * 60 * 1000;     // 1 hour request window
   private readonly MAX_FAILURES_BEFORE_CIRCUIT = 3;
-  private readonly RESET_INTERVAL = 10 * 60 * 1000;
 
   constructor() {
-    const rawKeys = readGeminiApiKeys();
-    this.keys = rawKeys.map((key, index) => ({
-      key,
-      index,
-      health: 'healthy',
-      circuitOpenUntil: 0,
-      failureCount: 0,
-      requestCount: 0,
-      windowStart: Date.now(),
-      lastFailureAt: null,
-      lastSuccessAt: null,
-    }));
+    this.keys = toKeyRecords(readGeminiApiKeys());
     this.logStatus();
   }
 
   private logStatus(): void {
     if (this.keys.length > 0) {
-      console.log(`[ApiKeyManager] Gemini API keys loaded: ${this.keys.length}.`);
+      const labels = this.keys.map((record) => `${record.index}=${record.source}`).join(', ');
+      console.log(`[ApiKeyManager] Gemini API keys loaded: ${this.keys.length} (${labels}).`);
     } else {
       console.warn(
         '[ApiKeyManager] No Gemini API keys found. Set GEMINI_API_KEY (or GEMINI_API_KEY_1..GEMINI_API_KEY_6) in the runtime environment.',
@@ -235,17 +265,7 @@ class ApiKeyManager {
     if (this.keys.length > 0) return;
     const found = readGeminiApiKeys();
     if (!found.length) return;
-    this.keys = found.map((key, index) => ({
-      key,
-      index,
-      health: 'healthy',
-      circuitOpenUntil: 0,
-      failureCount: 0,
-      requestCount: 0,
-      windowStart: Date.now(),
-      lastFailureAt: null,
-      lastSuccessAt: null,
-    }));
+    this.keys = toKeyRecords(found);
     this.currentIndex = 0;
     this.logStatus();
   }
@@ -259,101 +279,140 @@ class ApiKeyManager {
   }
 
   /**
-   * Returns the next healthy key, or null when every key is circuit-open.
-   * Skips degraded keys and advances the round-robin pointer.
+   * Returns the next healthy key, or null when every key is disabled or
+   * circuit-open. Disabled keys are never auto-recovered; a manual probe or a
+   * service restart is required after the operator fixes billing/key access.
    */
   getNextKey(): { key: string; index: number } | null {
     this.reloadIfEmpty();
     if (this.keys.length === 0) return null;
 
-    // Periodic recovery: close circuits that have passed cooldown
     const now = Date.now();
-    if (now - this.currentIndex * 0 > this.RESET_INTERVAL || true) {
-      for (const record of this.keys) {
-        if (record.health === 'degraded' && now > record.circuitOpenUntil) {
-          record.health = 'healthy';
-          record.failureCount = 0;
-          console.log(`[ApiKeyManager] Key ${record.index} recovered from circuit-open.`);
-        }
+
+    // Close circuits whose cooldown elapsed. Never revive disabled keys.
+    for (const record of this.keys) {
+      if (record.health === 'degraded' && now > record.circuitOpenUntil) {
+        record.health = 'healthy';
+        record.failureCount = 0;
+        console.log(`[ApiKeyManager] Key ${record.index} (${record.source}) recovered from circuit-open.`);
       }
     }
 
-    const startIndex = this.currentIndex;
-    let attempts = 0;
-    do {
-      const record = this.keys[this.currentIndex];
-      this.currentIndex = (this.currentIndex + 1) % this.keys.length;
-      attempts++;
+    const active = this.keys.filter((record) => record.health !== 'disabled');
+    if (!active.length) {
+      console.warn('[ApiKeyManager] All Gemini keys are disabled by permanent errors. Replace the affected keys.');
+      return null;
+    }
 
-      const healthy =
-        record.health === 'healthy' &&
-        now > record.circuitOpenUntil;
-
-      if (healthy) {
+    const start = this.currentIndex % active.length;
+    for (let offset = 0; offset < active.length; offset += 1) {
+      const record = active[(start + offset) % active.length];
+      if (record.health === 'healthy' && now > record.circuitOpenUntil) {
+        this.currentIndex = (start + offset + 1) % active.length;
         this.resetWindowIfNeeded(record);
         record.requestCount += 1;
         return { key: record.key, index: record.index };
       }
-    } while (attempts < this.keys.length);
-
-    // All keys are degraded — force reset circuits and return the least-recently-failed key
-    for (const record of this.keys) {
-      record.health = 'healthy';
-      record.failureCount = 0;
-      record.circuitOpenUntil = 0;
     }
-    const fallback = this.keys[startIndex];
+
+    // Every active key is circuit-open. Recover only the least-recently-failed
+    // one; resetting all of them would immediately re-hammer bad keys.
+    const fallback = active
+      .slice()
+      .sort((a, b) => (a.lastFailureAt ?? 0) - (b.lastFailureAt ?? 0))[0];
+    fallback.health = 'healthy';
+    fallback.failureCount = 0;
+    fallback.circuitOpenUntil = 0;
+    this.currentIndex = (active.indexOf(fallback) + 1) % active.length;
     this.resetWindowIfNeeded(fallback);
     fallback.requestCount += 1;
-    console.warn('[ApiKeyManager] All Gemini keys circuit-open — forcing fallback rotation.');
+    console.warn(
+      `[ApiKeyManager] All active Gemini keys circuit-open — forcing fallback to Key ${fallback.index} (${fallback.source}).`,
+    );
     return { key: fallback.key, index: fallback.index };
   }
 
-  /** Mark a key as degraded due to a retryable error. */
-  markKeyFailed(index: number, isQuotaExhausted: boolean = false): void {
+  /** Mark a key as degraded due to a retryable error (429/5xx/timeouts). */
+  markKeyFailed(index: number, isQuotaExhausted: boolean = false, error?: any): void {
     const record = this.keys.find((r) => r.index === index);
     if (!record) return;
 
     record.failureCount += 1;
     record.lastFailureAt = Date.now();
+    if (error) {
+      const info = describeGeminiError(error);
+      record.lastErrorCode = info.code;
+      record.lastErrorMessage = info.message;
+    }
 
     if (isQuotaExhausted || record.failureCount >= this.MAX_FAILURES_BEFORE_CIRCUIT) {
       record.health = 'degraded';
       record.circuitOpenUntil = Date.now() + this.CIRCUIT_COOLDOWN_MS;
       console.warn(
-        `[ApiKeyManager] Key ${index} CIRCUIT OPEN (${record.failureCount} failures, cooldown ${Math.round(this.CIRCUIT_COOLDOWN_MS / 60000)}m)`,
+        `[ApiKeyManager] Key ${index} (${record.source}) CIRCUIT OPEN (${record.failureCount} failures, cooldown ${Math.round(this.CIRCUIT_COOLDOWN_MS / 60000)}m)`,
       );
     } else {
       record.health = 'degraded';
-      console.warn(`[ApiKeyManager] Key ${index} degraded (failure ${record.failureCount}/${this.MAX_FAILURES_BEFORE_CIRCUIT})`);
+      console.warn(
+        `[ApiKeyManager] Key ${index} (${record.source}) degraded (failure ${record.failureCount}/${this.MAX_FAILURES_BEFORE_CIRCUIT})`,
+      );
     }
+  }
+
+  /**
+   * Permanently disable a key for the lifetime of this process. Used for
+   * 401/403 errors (invalid key, API not enabled, free tier unavailable) where
+   * retrying can never succeed until the operator fixes the Google project.
+   */
+  markKeyDisabled(index: number, reason: string, error?: any): void {
+    const record = this.keys.find((r) => r.index === index);
+    if (!record || record.health === 'disabled') return;
+
+    const info = error ? describeGeminiError(error) : null;
+    record.health = 'disabled';
+    record.disabledReason = reason;
+    record.lastFailureAt = Date.now();
+    if (info) {
+      record.lastErrorCode = info.code;
+      record.lastErrorMessage = info.message;
+    }
+    console.warn(`[ApiKeyManager] Key ${index} (${record.source}) DISABLED: ${reason}`);
   }
 
   /** Mark a key as healthy after a successful call. */
-  markKeySuccess(index: number): void {
+  markKeySuccess(index: number, reviveDisabled: boolean = false): void {
     const record = this.keys.find((r) => r.index === index);
     if (!record) return;
+    if (record.health === 'disabled' && !reviveDisabled) return;
+
     record.failureCount = 0;
-    if (record.health !== 'healthy') {
-      record.health = 'healthy';
-      record.circuitOpenUntil = 0;
-    }
+    record.health = 'healthy';
+    record.circuitOpenUntil = 0;
+    record.disabledReason = null;
+    record.lastErrorCode = null;
+    record.lastErrorMessage = null;
     record.lastSuccessAt = Date.now();
   }
 
-  /** Check if every key is currently circuit-open (system exhausted). */
+  /** Check if every usable key is currently circuit-open (system exhausted). */
   isExhausted(): boolean {
     const now = Date.now();
-    return this.keys.every(
-      (r) => r.health === 'degraded' && now < r.circuitOpenUntil,
+    const active = this.keys.filter((record) => record.health !== 'disabled');
+    if (!active.length) return true;
+    return active.every(
+      (record) => record.health === 'degraded' && now < record.circuitOpenUntil,
     );
   }
 
   get availableCount(): number {
     const now = Date.now();
     return this.keys.filter(
-      (r) => r.health === 'healthy' && now > r.circuitOpenUntil,
+      (record) => record.health === 'healthy' && now > record.circuitOpenUntil,
     ).length;
+  }
+
+  get disabledCount(): number {
+    return this.keys.filter((record) => record.health === 'disabled').length;
   }
 
   get totalCount(): number {
@@ -363,24 +422,121 @@ class ApiKeyManager {
   diagnostics() {
     this.reloadIfEmpty();
     const now = Date.now();
-    const keyDetails = this.keys.map((r) => ({
-      index: r.index,
-      health: r.health,
-      circuitOpenUntil: r.circuitOpenUntil,
-      circuitOpenRemainingMs: Math.max(0, r.circuitOpenUntil - now),
-      failureCount: r.failureCount,
-      requestCount: r.requestCount,
-      lastFailureAt: r.lastFailureAt,
-      lastSuccessAt: r.lastSuccessAt,
+    const keyDetails = this.keys.map((record) => ({
+      index: record.index,
+      source: record.source,
+      health: record.health,
+      disabledReason: record.disabledReason,
+      lastErrorCode: record.lastErrorCode,
+      lastErrorMessage: record.lastErrorMessage,
+      circuitOpenUntil: record.circuitOpenUntil,
+      circuitOpenRemainingMs: Math.max(0, record.circuitOpenUntil - now),
+      failureCount: record.failureCount,
+      requestCount: record.requestCount,
+      lastFailureAt: record.lastFailureAt,
+      lastSuccessAt: record.lastSuccessAt,
     }));
     return {
       configured: this.keys.length > 0,
       totalKeys: this.keys.length,
       availableKeys: this.availableCount,
+      disabledKeys: this.disabledCount,
       failedKeys: this.keys.length - this.availableCount,
       exhausted: this.isExhausted(),
       keyDetails,
     };
+  }
+
+  /**
+   * Send a minimal request with every configured key and report which ones
+   * work. Used by the admin diagnostics endpoint to identify bad keys.
+   */
+  async probeAll(): Promise<Array<{
+    index: number;
+    source: string;
+    ok: boolean;
+    code: number | null;
+    status: string | number | null;
+    message: string;
+    freeTierUnavailable: boolean;
+  }>> {
+    this.reloadIfEmpty();
+    const results: Array<{
+      index: number;
+      source: string;
+      ok: boolean;
+      code: number | null;
+      status: string | number | null;
+      message: string;
+      freeTierUnavailable: boolean;
+    }> = [];
+
+    const probeModels = (process.env.GEMINI_PREDICTION_MODELS ||
+      'gemini-2.5-flash,gemini-2.5-flash-lite')
+      .split(',')
+      .map((model) => model.trim())
+      .filter(Boolean);
+
+    for (const record of this.keys) {
+      let lastError: any = null;
+      let succeeded = false;
+
+      for (const model of probeModels) {
+        try {
+          const ai = new GoogleGenAI({ apiKey: record.key });
+          await ai.models.generateContent({
+            model,
+            contents: [{ role: 'user', parts: [{ text: 'Reply with the single word OK.' }] }],
+            config: { maxOutputTokens: 8 },
+          });
+          succeeded = true;
+          break;
+        } catch (error: any) {
+          lastError = error;
+          // A project-level 401/403 will fail on every model; stop early.
+          if (isPermanentGeminiKeyError(error)) break;
+        }
+      }
+
+      if (succeeded) {
+        this.markKeySuccess(record.index, true);
+        results.push({
+          index: record.index,
+          source: record.source,
+          ok: true,
+          code: null,
+          status: null,
+          message: 'OK',
+          freeTierUnavailable: false,
+        });
+        continue;
+      }
+
+      const info = describeGeminiError(lastError);
+      const freeTierUnavailable = /free tier is not available/i.test(info.message);
+      if (isPermanentGeminiKeyError(lastError)) {
+        this.markKeyDisabled(
+          record.index,
+          freeTierUnavailable
+            ? 'Free tier not available for this project'
+            : 'Permanent API key/project error',
+          lastError,
+        );
+      } else {
+        this.markKeyFailed(record.index, isQuotaExhaustedError(lastError), lastError);
+      }
+      results.push({
+        index: record.index,
+        source: record.source,
+        ok: false,
+        code: info.code,
+        status: info.status,
+        message: info.message,
+        freeTierUnavailable,
+      });
+    }
+
+    return results;
   }
 }
 
@@ -388,11 +544,16 @@ export interface GeminiKeyDiagnostics {
   configured: boolean;
   totalKeys: number;
   availableKeys: number;
+  disabledKeys: number;
   failedKeys: number;
   exhausted: boolean;
   keyDetails: Array<{
     index: number;
+    source: string;
     health: string;
+    disabledReason: string | null;
+    lastErrorCode: number | null;
+    lastErrorMessage: string | null;
     circuitOpenUntil: number;
     circuitOpenRemainingMs: number;
     failureCount: number;
@@ -406,32 +567,117 @@ export function getGeminiKeyStatus() {
   return apiKeyManager.diagnostics();
 }
 
+export function probeGeminiKeys() {
+  return apiKeyManager.probeAll();
+}
+
 // ─── Gemini client factory ────────────────────────────────────────────────────
 export function createGeminiClient(apiKey: string): GoogleGenAI {
   return new GoogleGenAI({ apiKey });
 }
 
 // ─── Error classifier ─────────────────────────────────────────────────────────
+export interface GeminiErrorInfo {
+  code: number | null;
+  status: string | number | null;
+  message: string;
+}
+
+/** Normalise GoogleGenAI / fetch / plain Error shapes into one structure. */
+export function describeGeminiError(error: any): GeminiErrorInfo {
+  if (!error) return { code: null, status: null, message: 'Unknown error' };
+
+  let payload: any = null;
+  const rawMessage = String(error?.message ?? error ?? '');
+  if (rawMessage.trim().startsWith('{')) {
+    try {
+      payload = JSON.parse(rawMessage);
+    } catch {}
+  }
+
+  const nested =
+    error?.error && typeof error.error === 'object'
+      ? error.error
+      : payload?.error ?? null;
+  const codeCandidate =
+    nested?.code ??
+    payload?.error?.code ??
+    error?.code ??
+    (typeof error?.status === 'number' ? error.status : null);
+  const numericCode = Number(codeCandidate);
+  const statusCandidate = nested?.status ?? error?.status ?? null;
+  const message = String(
+    nested?.message ??
+      payload?.error?.message ??
+      error?.message ??
+      error ??
+      'Unknown error',
+  );
+
+  return {
+    code: Number.isFinite(numericCode) && numericCode > 0 ? numericCode : null,
+    status: statusCandidate,
+    message,
+  };
+}
+
+/**
+ * True when retrying the same key can never succeed until the operator fixes
+ * the Google project: invalid key, API not enabled, billing/free-tier denial.
+ */
+export function isPermanentGeminiKeyError(error: any): boolean {
+  const { code, status, message } = describeGeminiError(error);
+  const msg = message.toLowerCase();
+  const statusText = String(status ?? '').toUpperCase();
+
+  if (code === 401 || code === 403) return true;
+  if (statusText === 'PERMISSION_DENIED' || statusText === 'UNAUTHENTICATED') return true;
+
+  return (
+    msg.includes('free tier is not available') ||
+    msg.includes('api key not valid') ||
+    msg.includes('api_key_invalid') ||
+    msg.includes('invalid api key') ||
+    msg.includes('permission_denied') ||
+    msg.includes('api has not been used') ||
+    msg.includes('is disabled') ||
+    msg.includes('not enabled') ||
+    msg.includes('billing')
+  );
+}
+
 export function isRetryableGeminiError(error: any): boolean {
   if (!error) return false;
-  const msg = (error.message || '').toLowerCase();
-  const status = error.status || error.code || 0;
+  const { code, message } = describeGeminiError(error);
+  const msg = message.toLowerCase();
+  const status = code ?? 0;
 
   if (status === 429 || status === 503 || status === 502) return true;
   if (msg.includes('quota') || msg.includes('rate limit') || msg.includes('overloaded')) return true;
   if (msg.includes('resource_exhausted') || msg.includes('service unavailable')) return true;
 
+  // Request/key-level failures: another key or model will not help.
   if (status === 400 || status === 401 || status === 403) return false;
-  if (msg.includes('invalid') || msg.includes('unauthorized') || msg.includes('permission')) return false;
+  if (
+    msg.includes('api key not valid') ||
+    msg.includes('api_key_invalid') ||
+    msg.includes('invalid api key') ||
+    msg.includes('unauthorized') ||
+    msg.includes('permission_denied')
+  ) {
+    return false;
+  }
 
+  // Plain Errors (JSON parse/shape problems, timeouts, network blips) are
+  // retryable: the next model or key may return a valid payload.
   return true;
 }
 
 export function isQuotaExhaustedError(error: any): boolean {
   if (!error) return false;
-  const msg = (error.message || '').toLowerCase();
-  const status = error.status || error.code || 0;
-  if (status === 429) return true;
+  const { code, message } = describeGeminiError(error);
+  const msg = message.toLowerCase();
+  if (code === 429) return true;
   if (msg.includes('quota')) return true;
   if (msg.includes('resource_exhausted')) return true;
   if (msg.includes('rate limit')) return true;
@@ -462,10 +708,13 @@ export async function executeWithRetry<T>(
   }
 
   let lastError: any;
+  // Allow enough attempts to rotate past keys that turn out to be permanently
+  // disabled, even when the caller asked for only 3 retries.
+  const maxAttempts = Math.max(maxRetries, apiKeyManager.totalCount + 1);
 
-  for (let attempt = 0; attempt < maxRetries; attempt++) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const keyData = apiKeyManager.getNextKey();
-    if (!keyData) throw new Error('No Gemini API keys configured.');
+    if (!keyData) break;
 
     try {
       const result = await fn(keyData.key, keyData.index);
@@ -476,22 +725,31 @@ export async function executeWithRetry<T>(
       return result;
     } catch (error: any) {
       lastError = error;
+      const info = describeGeminiError(error);
       console.warn(
-        `[executeWithRetry] Attempt ${attempt + 1}/${maxRetries} failed:`,
-        error?.message ?? error
+        `[executeWithRetry] Attempt ${attempt + 1}/${maxAttempts} failed on Key ${keyData.index}: ${info.message}`,
       );
 
-      if (!isRetryableGeminiError(error)) throw error;
-      apiKeyManager.markKeyFailed(keyData.index, isQuotaExhaustedError(error));
+      if (isPermanentGeminiKeyError(error)) {
+        const reason = /free tier is not available/i.test(info.message)
+          ? 'Free tier not available for this project'
+          : 'Permanent API key/project error';
+        apiKeyManager.markKeyDisabled(keyData.index, reason, error);
+        continue; // rotate immediately to another key
+      }
 
-      if (attempt < maxRetries - 1) {
-        const delay = Math.min(1000 * Math.pow(2, attempt), 8000);
+      if (!isRetryableGeminiError(error)) throw error;
+      apiKeyManager.markKeyFailed(keyData.index, isQuotaExhaustedError(error), error);
+
+      if (attempt < maxAttempts - 1) {
+        const delay = Math.min(1000 * Math.pow(2, Math.min(attempt, 3)), 8000);
         await new Promise(r => setTimeout(r, delay));
       }
     }
   }
 
-  throw lastError ?? new Error('executeWithRetry: all attempts exhausted');
+  if (lastError) throw lastError;
+  throw new Error('No usable Gemini API keys. All configured keys are disabled or missing.');
 }
 
 // ─── Singleton instances ──────────────────────────────────────────────────────
